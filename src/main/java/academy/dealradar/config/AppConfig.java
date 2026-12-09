@@ -31,6 +31,8 @@ public record AppConfig(
     /** Идентификатор партнёра и адрес его API. */
     public record Provider(String id, URI url) {
 
+        private static final int MAX_PORT = 65_535;
+
         public Provider {
             requireId(id);
             Objects.requireNonNull(url, "Требуется url провайдера");
@@ -40,6 +42,11 @@ public record AppConfig(
             if (!httpScheme || url.getHost() == null || url.getRawFragment() != null) {
                 throw new IllegalArgumentException(
                         "url провайдера должен быть абсолютным адресом HTTP или HTTPS без фрагмента");
+            }
+
+            var port = url.getPort();
+            if (port == 0 || port > MAX_PORT) {
+                throw new IllegalArgumentException("Недопустимый порт провайдера. Укажите число от 1 до " + MAX_PORT);
             }
         }
     }
