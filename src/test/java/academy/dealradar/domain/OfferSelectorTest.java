@@ -25,6 +25,17 @@ class OfferSelectorTest {
         assertThat(OfferSelector.selectBest(offers, rub)).contains(best);
     }
 
+    @Test
+    @DisplayName("Возвращает пустой результат, если подходящих предложений нет")
+    void returnsEmptyWhenNoOfferMatches() {
+        var rub = Currency.getInstance("RUB");
+        var usd = Currency.getInstance("USD");
+        var offers = List.of(offer("provider-a", 700_000L, rub, false), offer("provider-b", 100_000L, usd, true));
+
+        assertThat(OfferSelector.selectBest(offers, rub)).isEmpty();
+        assertThat(OfferSelector.selectBest(List.of(), rub)).isEmpty();
+    }
+
     private static Offer offer(String providerId, long amountMinor, Currency currency, boolean available) {
         return new Offer(
                 "headphones-x",
