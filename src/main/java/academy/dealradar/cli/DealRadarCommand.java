@@ -4,7 +4,7 @@ import academy.dealradar.config.AppConfig;
 import academy.dealradar.config.ConfigLoader;
 import academy.dealradar.domain.Offer;
 import academy.dealradar.domain.OfferSelector;
-import academy.dealradar.provider.ProviderAAdapter;
+import academy.dealradar.provider.OfferAdapters;
 import academy.dealradar.provider.ProviderHttpClient;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -82,7 +82,7 @@ public final class DealRadarCommand implements Callable<Integer> {
         var err = commandLine.getErr();
         try (var client = HttpClient.newBuilder().connectTimeout(timeout).build()) {
             var body = new ProviderHttpClient(client, timeout).fetch(provider, productId);
-            var offers = ProviderAAdapter.parse(body, productId, provider.id());
+            var offers = OfferAdapters.parse(body, productId, provider.id());
             var bestOffer = OfferSelector.selectBest(offers, config.currency());
             printResult(commandLine.getOut(), productId, provider.id(), bestOffer);
             return ExitCode.OK;
