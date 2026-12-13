@@ -5,10 +5,20 @@ import java.util.Currency;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /** Проверенные настройки одного запуска Deal Radar. */
 public record AppConfig(
-        long timeoutMs, int retryCount, Currency currency, List<Provider> providers, List<Product> products) {
+        long timeoutMs,
+        int retryCount,
+        Currency currency,
+        List<Provider> providers,
+        List<Product> products,
+        long cacheTtlMs,
+        URI fxUrl) {
+
+    private static final int MAX_PORT = 65_535;
+    private static final URI NO_FX = URI.create("");
 
     public AppConfig {
         if (timeoutMs <= 0) {
@@ -22,32 +32,54 @@ public record AppConfig(
             throw new IllegalArgumentException("Для currency должны быть определены минимальные единицы");
         }
 
+        if (cacheTtlMs < 0) {
+            throw new IllegalArgumentException("cacheTtlMs должен быть неотрицательным");
+        }
+
+        Objects.requireNonNull(fxUrl, "Требуется fxUrl");
+        if (!NO_FX.equals(fxUrl)) {
+            requireHttpEndpoint(fxUrl, "fxUrl");
+        }
+
         providers = List.copyOf(providers);
         products = List.copyOf(products);
         requireUniqueIds(providers.stream().map(Provider::id).toList(), "providers");
         requireUniqueIds(products.stream().map(Product::id).toList(), "products");
     }
 
-    /** Идентификатор партнёра и адрес его API. */
-    public record Provider(String id, URI url) {
+    public AppConfig(
+            long timeoutMs,
+            int retryCount,
+            Currency currency,
+            List<Provider> providers,
+            List<Product> products,
+            long cacheTtlMs) {
+        this(timeoutMs, retryCount, currency, providers, products, cacheTtlMs, NO_FX);
+    }
 
-        private static final int MAX_PORT = 65_535;
+    public AppConfig(
+            long timeoutMs, int retryCount, Currency currency, List<Provider> providers, List<Product> products) {
+        this(timeoutMs, retryCount, currency, providers, products, 0);
+    }
+
+    public Optional<URI> fxEndpoint() {
+        return NO_FX.equals(fxUrl) ? Optional.empty() : Optional.of(fxUrl);
+    }
+
+    /** Идентификатор партнёра и адрес его API. */
+    public record Provider(String id, URI url, long minRequestIntervalMs) {
 
         public Provider {
             requireId(id);
-            Objects.requireNonNull(url, "Требуется url провайдера");
+            requireHttpEndpoint(url, "url провайдера");
 
-            var scheme = url.getScheme();
-            boolean httpScheme = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
-            if (!httpScheme || url.getHost() == null || url.getRawFragment() != null) {
-                throw new IllegalArgumentException(
-                        "url провайдера должен быть абсолютным адресом HTTP или HTTPS без фрагмента");
+            if (minRequestIntervalMs < 0) {
+                throw new IllegalArgumentException("minRequestIntervalMs должен быть неотрицательным");
             }
+        }
 
-            var port = url.getPort();
-            if (port == 0 || port > MAX_PORT) {
-                throw new IllegalArgumentException("Недопустимый порт провайдера. Укажите число от 1 до " + MAX_PORT);
-            }
+        public Provider(String id, URI url) {
+            this(id, url, 0);
         }
     }
 
@@ -77,6 +109,21 @@ public record AppConfig(
             if (!seen.add(id)) {
                 throw new IllegalArgumentException("В " + field + " повторяется id " + id);
             }
+        }
+    }
+
+    private static void requireHttpEndpoint(URI url, String field) {
+        Objects.requireNonNull(url, "Требуется " + field);
+        var scheme = url.getScheme();
+        boolean httpScheme = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+        if (!httpScheme || url.getHost() == null || url.getRawFragment() != null) {
+            throw new IllegalArgumentException(field + " должен быть абсолютным адресом HTTP или HTTPS без фрагмента");
+        }
+
+        var port = url.getPort();
+        if (port == 0 || port > MAX_PORT) {
+            throw new IllegalArgumentException(
+                    "Недопустимый порт для " + field + ". Укажите число от 1 до " + MAX_PORT);
         }
     }
 }
