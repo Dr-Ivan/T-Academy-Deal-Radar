@@ -1,0 +1,19 @@
+{
+  "timeoutMs": 2000,
+  "retryCount": 2,
+  "currency": "USD",
+  "cacheTtlMs": 120000,
+  "fxUrl": "http://127.0.0.1:8086/rates",
+  "providers": [
+    { "id": "provider-a", "url": "http://localhost:8085/provider-a/offers" },
+    {
+      "id": "provider-b",
+      "url": "http://localhost:8085/provider-b/offers?mode=500",
+      "minRequestIntervalMs": 500
+    },
+    { "id": "provider-c", "url": "http://localhost:8085/provider-c/offers" }
+  ],
+  "products": [
+    { "id": "headphones-x", "targetPriceMinor": 8750 }
+  ]
+}
