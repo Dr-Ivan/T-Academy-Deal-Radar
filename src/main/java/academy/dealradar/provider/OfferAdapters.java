@@ -14,6 +14,10 @@ public final class OfferAdapters {
 
     private OfferAdapters() {}
 
+    public static boolean supports(String providerId) {
+        return BY_PROVIDER_ID.containsKey(providerId);
+    }
+
     public static List<Offer> parse(byte[] body, String productId, String providerId) throws IOException {
         var adapter = BY_PROVIDER_ID.get(providerId);
         if (adapter == null) {
