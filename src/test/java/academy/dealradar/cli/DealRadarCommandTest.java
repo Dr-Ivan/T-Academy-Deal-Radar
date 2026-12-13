@@ -10,30 +10,33 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import picocli.CommandLine;
 
 class DealRadarCommandTest {
 
-    @Test
-    @DisplayName("CLI запрашивает провайдера A из конфига и печатает лучший оффер")
-    void checksProductAndPrintsBestOffer(@TempDir Path tempDir) throws IOException {
+    @ParameterizedTest
+    @CsvSource({"provider-a, 7490.00, 2", "provider-b, 7390.00, 5"})
+    @DisplayName("CLI печатает лучший оффер от единственного провайдера из конфига")
+    void checksProductAndPrintsBestOffer(String providerId, String price, int deliveryDays, @TempDir Path tempDir)
+            throws IOException {
         var server = MockPartnerServer.start(0);
         try {
             var port = server.getAddress().getPort();
-            var config = Files.writeString(tempDir.resolve("deal radar.json"), """
+            var config =
+                    Files.writeString(tempDir.resolve("deal radar.json"), """
                     {
                       "timeoutMs": 5000,
                       "retryCount": 0,
                       "currency": "RUB",
                       "providers": [
-                        {"id": "provider-b", "url": "http://localhost:%d/provider-b/offers"},
-                        {"id": "provider-a", "url": "http://localhost:%d/provider-a/offers"}
+                        {"id": "%s", "url": "http://localhost:%d/%s/offers"}
                       ],
                       "products": [{"id": "headphones-x", "targetPriceMinor": 700000}]
                     }
-                    """.formatted(port, port));
+                    """.formatted(providerId, port, providerId));
 
             var stdout = new StringWriter();
             var stderr = new StringWriter();
@@ -46,7 +49,10 @@ class DealRadarCommandTest {
             assertThat(stderr.toString()).isEmpty();
             assertThat(stdout.toString())
                     .contains(
-                            "headphones-x", "Лучшее предложение: provider-a", "Цена: 7490.00 RUB", "Срок доставки: 2");
+                            "headphones-x",
+                            "Лучшее предложение: " + providerId,
+                            "Цена: " + price + " RUB",
+                            "Срок доставки: " + deliveryDays);
         } finally {
             server.stop(0);
             if (server.getExecutor() instanceof ExecutorService executor) {
