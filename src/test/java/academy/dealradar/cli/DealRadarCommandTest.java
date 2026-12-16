@@ -14,6 +14,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import picocli.CommandLine;
+import academy.dealradar.support.CliRunner;
+import org.junit.jupiter.api.Test;
 
 class DealRadarCommandTest {
 
@@ -53,6 +55,48 @@ class DealRadarCommandTest {
                             "Лучшее предложение: " + providerId,
                             "Цена: " + price + " RUB",
                             "Срок доставки: " + deliveryDays);
+        } finally {
+            server.stop(0);
+            if (server.getExecutor() instanceof ExecutorService executor) {
+                executor.close();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("CLI проверяет все товары по порядку и продолжает после отказа по одному товару")
+    void checksAllProductsInConfigOrderWithPartialFailure(@TempDir Path tempDir) throws IOException {
+        var server = MockPartnerServer.start(0);
+        try {
+            var config = Files.writeString(tempDir.resolve("all-products.json"), """
+                    {
+                      "timeoutMs": 5000,
+                      "retryCount": 0,
+                      "currency": "RUB",
+                      "providers": [
+                        {"id": "provider-a", "url": "http://127.0.0.1:%d/provider-a/offers"}
+                      ],
+                      "products": [
+                        {"id": "coffee-machine", "targetPriceMinor": 3500000},
+                        {"id": "unknown-product", "targetPriceMinor": 100000},
+                        {"id": "headphones-x", "targetPriceMinor": 700000}
+                      ]
+                    }
+                    """.formatted(
+                server.getAddress().getPort()));
+
+            var result = CliRunner.run("--config", config.toString(), "--all");
+
+            assertThat(result.exitCode()).as("%s", result).isZero();
+            assertThat(result.stdout().lines().toList())
+                .containsSubsequence(
+                    "Проверка товара: coffee-machine",
+                    "Лучшее предложение: provider-a",
+                    "Проверка товара: unknown-product",
+                    "provider-a -> HTTP 404 (попыток: 1)",
+                    "Проверка товара: headphones-x",
+                    "Лучшее предложение: provider-a",
+                    "Статус запуска: PARTIAL");
         } finally {
             server.stop(0);
             if (server.getExecutor() instanceof ExecutorService executor) {
