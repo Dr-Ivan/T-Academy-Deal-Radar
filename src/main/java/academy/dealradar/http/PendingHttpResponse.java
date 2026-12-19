@@ -13,8 +13,12 @@ import java.util.concurrent.TimeoutException;
 
 public record PendingHttpResponse<T>(CompletableFuture<HttpResponse<T>> future, long startedAtNanos) {
 
+    private static final long MAX_BUFFERED_BODY_BYTES = 1_048_576L;
+
     public static PendingHttpResponse<byte[]> send(HttpClient client, HttpRequest request) {
-        return send(client, request, HttpResponse.BodyHandlers.ofByteArray());
+        var bodyHandler =
+                HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_BUFFERED_BODY_BYTES);
+        return send(client, request, bodyHandler);
     }
 
     public static <T> PendingHttpResponse<T> send(
