@@ -16,14 +16,19 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Currency;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /** Дополняет историю цен и возвращает её состояние до записи. */
 public final class PriceHistoryStore {
 
-    private static final ReentrantLock PROCESS_LOCK = new ReentrantLock();
+    private static final int MAX_OBSERVATIONS_PER_SERIES = 1_000;
+    private static final Map<Path, ProcessLock> PROCESS_LOCKS = new ConcurrentHashMap<>();
     private static final JsonMapper JSON = JsonMapper.builder()
             .addModule(new JavaTimeModule())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -57,22 +62,53 @@ public final class PriceHistoryStore {
 
     private List<PriceObservation> readAndAppend(List<PriceObservation> observations)
             throws IOException, InterruptedException {
-        PROCESS_LOCK.lockInterruptibly();
+        Files.createDirectories(directory);
+        var lockPath = directory.toRealPath().resolve(lockFile.getFileName());
+        var processLock = reserveProcessLock(lockPath);
         try {
-            Files.createDirectories(directory);
-            try (var channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            processLock.lock.lockInterruptibly();
+            try (var channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                     var _ = channel.lock()) {
                 var previous = read();
                 if (!observations.isEmpty()) {
                     var updated = new ArrayList<>(previous);
                     updated.addAll(observations);
-                    write(updated);
+                    write(retainRecent(updated));
                 }
                 return previous;
+            } finally {
+                processLock.lock.unlock();
             }
         } finally {
-            PROCESS_LOCK.unlock();
+            releaseProcessLock(lockPath);
         }
+    }
+
+    private static ProcessLock reserveProcessLock(Path lockPath) {
+        return PROCESS_LOCKS.compute(lockPath, (ignored, current) -> {
+            var entry = current == null ? new ProcessLock() : current;
+            entry.users++;
+            return entry;
+        });
+    }
+
+    private static void releaseProcessLock(Path lockPath) {
+        PROCESS_LOCKS.computeIfPresent(lockPath, (ignored, entry) -> {
+            entry.users--;
+            return entry.users == 0 ? null : entry;
+        });
+    }
+
+    private static List<PriceObservation> retainRecent(List<PriceObservation> observations) {
+        var counts = new HashMap<Series, Integer>();
+        var recent = new ArrayList<PriceObservation>();
+        for (var observation : observations.reversed()) {
+            var series = new Series(observation.productId(), observation.currency());
+            if (counts.merge(series, 1, Integer::sum) <= MAX_OBSERVATIONS_PER_SERIES) {
+                recent.add(observation);
+            }
+        }
+        return recent.reversed();
     }
 
     private List<PriceObservation> read() throws IOException {
@@ -95,5 +131,13 @@ public final class PriceHistoryStore {
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    private record Series(String productId, Currency currency) {}
+
+    private static final class ProcessLock {
+
+        private final ReentrantLock lock = new ReentrantLock();
+        private int users;
     }
 }
