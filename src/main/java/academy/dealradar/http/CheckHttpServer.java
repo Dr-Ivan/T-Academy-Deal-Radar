@@ -2,6 +2,7 @@ package academy.dealradar.http;
 
 import static java.net.HttpURLConnection.HTTP_BAD_METHOD;
 import static java.net.HttpURLConnection.HTTP_BAD_REQUEST;
+import static java.net.HttpURLConnection.HTTP_GATEWAY_TIMEOUT;
 import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
 import static java.net.HttpURLConnection.HTTP_NOT_FOUND;
 import static java.net.HttpURLConnection.HTTP_OK;
@@ -23,19 +24,25 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Принимает локальные запросы на проверку и возвращает JSON-отчёт. */
 public final class CheckHttpServer implements AutoCloseable {
 
+    private static final Duration DEFAULT_CHECK_TIMEOUT = Duration.ofSeconds(10);
     private static final Logger LOG = LoggerFactory.getLogger(CheckHttpServer.class);
     private static final String CHECK_PATH = "/check";
     private static final String INVALID_SELECTION = "Передайте непустое поле product или поле all со значением true.";
@@ -49,21 +56,37 @@ public final class CheckHttpServer implements AutoCloseable {
     private final CheckRunService service;
     private final HttpServer server;
     private final ExecutorService executor;
+    private final Duration checkTimeout;
     private final ReportRenderer renderer = OutputFormat.JSON.createRenderer();
     private final Semaphore runningCheck = new Semaphore(1);
 
-    private CheckHttpServer(AppConfig config, CheckRunService service, HttpServer server, ExecutorService executor) {
+    private CheckHttpServer(
+            AppConfig config,
+            CheckRunService service,
+            HttpServer server,
+            ExecutorService executor,
+            Duration checkTimeout) {
         this.config = config;
         this.service = service;
         this.server = server;
         this.executor = executor;
+        this.checkTimeout = checkTimeout;
     }
 
     public static CheckHttpServer start(int port, AppConfig config, CheckRunService service) throws IOException {
+        return start(port, config, service, DEFAULT_CHECK_TIMEOUT);
+    }
+
+    static CheckHttpServer start(int port, AppConfig config, CheckRunService service, Duration checkTimeout)
+            throws IOException {
+        if (!checkTimeout.isPositive()) {
+            throw new IllegalArgumentException("Общий таймаут проверки должен быть положительным.");
+        }
+
         var address = new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), port);
         var server = HttpServer.create(address, 0);
         var executor = Executors.newVirtualThreadPerTaskExecutor();
-        var running = new CheckHttpServer(config, service, server, executor);
+        var running = new CheckHttpServer(config, service, server, executor, checkTimeout);
         var started = false;
         try {
             server.setExecutor(executor);
@@ -143,6 +166,33 @@ public final class CheckHttpServer implements AutoCloseable {
     }
 
     private Response check(List<AppConfig.Product> products) throws IOException {
+        Future<Response> task;
+        try {
+            task = executor.submit(() -> executeCheck(products));
+        } catch (RejectedExecutionException failure) {
+            return error(HTTP_UNAVAILABLE, "Сервис останавливается.");
+        }
+
+        try {
+            return task.get(TimeUnit.NANOSECONDS.convert(checkTimeout), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException failure) {
+            task.cancel(true);
+            return error(HTTP_GATEWAY_TIMEOUT, "Превышено время проверки.");
+        } catch (InterruptedException failure) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            return error(HTTP_UNAVAILABLE, "Проверка прервана.");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof InterruptedException) {
+                return error(HTTP_UNAVAILABLE, "Проверка прервана.");
+            }
+            LOG.warn("Ошибка выполнения HTTP-проверки", failure.getCause());
+            return error(HTTP_INTERNAL_ERROR, "Не удалось выполнить проверку.");
+        }
+    }
+
+    private Response executeCheck(List<AppConfig.Product> products)
+            throws IOException, InterruptedException, ExecutionException {
         if (!runningCheck.tryAcquire()) {
             return error(HTTP_UNAVAILABLE, "Проверка уже выполняется.");
         }
@@ -150,12 +200,6 @@ public final class CheckHttpServer implements AutoCloseable {
             var result = service.check(config, products, 0);
             var statusCode = result.status() == Status.FAILED ? HTTP_UNAVAILABLE : HTTP_OK;
             return new Response(statusCode, renderer.render(result));
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            return error(HTTP_UNAVAILABLE, "Проверка прервана.");
-        } catch (IOException | ExecutionException failure) {
-            LOG.warn("Ошибка выполнения HTTP-проверки", failure);
-            return error(HTTP_INTERNAL_ERROR, "Не удалось выполнить проверку.");
         } finally {
             runningCheck.release();
         }
