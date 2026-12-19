@@ -12,11 +12,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Currency;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -101,6 +104,50 @@ class CheckHttpServerTest {
                     .extracting(error -> error.path("providerId").asText())
                     .contains("provider-b");
         } finally {
+            stopPartners(partners);
+        }
+    }
+
+    @Test
+    @DisplayName("Дедлайн отменяет долгую HTTP-проверку и освобождает слот")
+    void cancelsSlowCheckOnDeadline(@TempDir Path tempDir) throws IOException, InterruptedException {
+        var partners = MockPartnerServer.start(0);
+        var releaseFirstRequest = new CountDownLatch(1);
+        var firstRequest = new AtomicBoolean(true);
+        try {
+            partners.removeContext("/provider-a/offers");
+            partners.createContext("/provider-a/offers", exchange -> {
+                try (exchange) {
+                    if (firstRequest.getAndSet(false)) {
+                        releaseFirstRequest.await();
+                    }
+                    var body = "{}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            var config = config(partners, "ok", "ok");
+            var history = tempDir.resolve("history.json");
+            try (var session = new CheckRunSession(config, tempDir.resolve("config.json"), history);
+                    var server = CheckHttpServer.start(0, config, session.service(), Duration.ofSeconds(1));
+                    var client = HttpClient.newHttpClient()) {
+                var uri = checkUri(server);
+                assertThat(post(client, uri, "{\"all\":true}").statusCode()).isEqualTo(504);
+                assertThat(firstRequest.get()).isFalse();
+
+                var body = "{\"product\":\"headphones-x\"}";
+                var next = post(client, uri, body);
+                for (var attempt = 0; next.statusCode() == 503 && attempt < 20; attempt++) {
+                    Thread.sleep(Duration.ofMillis(50));
+                    next = post(client, uri, body);
+                }
+                assertThat(next.statusCode()).isEqualTo(200);
+                assertThat(JSON.readTree(next.body()).path("status").asText()).isEqualTo("SUCCESS");
+            }
+        } finally {
+            releaseFirstRequest.countDown();
             stopPartners(partners);
         }
     }
