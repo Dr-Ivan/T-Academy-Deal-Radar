@@ -10,6 +10,8 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ConfigLoaderTest {
 
@@ -27,6 +29,12 @@ class ConfigLoaderTest {
         assertThat(config.products())
                 .extracting(AppConfig.Product::targetPriceMinor)
                 .containsExactly(700_000L, 12_000_000L, 3_500_000L);
+
+        assertThat(config.providers())
+                .extracting(AppConfig.Provider::minRequestIntervalMs)
+                .containsOnly(0L);
+        assertThat(config.cacheTtlMs()).isZero();
+        assertThat(config.fxEndpoint()).isEmpty();
     }
 
     @Test
@@ -47,5 +55,40 @@ class ConfigLoaderTest {
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("порт");
         }
+    }
+
+    @Test
+    @DisplayName("Конфиг задаёт минимальный интервал запросов к провайдеру")
+    void loadsProviderRequestInterval(@TempDir Path tempDir) throws IOException {
+        var config = ConfigLoader.load(writeConfigWithInterval(tempDir, "500"));
+
+        assertThat(config.providers().getFirst().minRequestIntervalMs()).isEqualTo(500);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "null", "1.5", "\"500\""})
+    @DisplayName("Недопустимый интервал запросов отклоняется")
+    void rejectsInvalidProviderRequestInterval(String interval, @TempDir Path tempDir) throws IOException {
+        var path = writeConfigWithInterval(tempDir, interval);
+
+        assertThatThrownBy(() -> ConfigLoader.load(path))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("minRequestIntervalMs");
+    }
+
+    private static Path writeConfigWithInterval(Path tempDir, String interval) throws IOException {
+        return Files.writeString(tempDir.resolve("config.json"), """
+                {
+                  "timeoutMs": 2000,
+                  "retryCount": 0,
+                  "currency": "RUB",
+                  "providers": [{
+                    "id": "provider-a",
+                    "url": "http://localhost:8085/provider-a/offers",
+                    "minRequestIntervalMs": %s
+                  }],
+                  "products": [{"id": "headphones-x", "targetPriceMinor": 700000}]
+                }
+                """.formatted(interval));
     }
 }

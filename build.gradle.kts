@@ -52,6 +52,15 @@ tasks.register<JavaExec>("runMockServer") {
     standardInput = System.`in`
 }
 
+// Поднимает mock fx-сервер на http://localhost:8086, останавливается по Ctrl+C.
+tasks.register<JavaExec>("runMockFxServer") {
+    group = "application"
+    description = "Запускает mock-сервер курсов валют"
+    mainClass = "academy.dealradar.mock.MockFxServer"
+    classpath = sourceSets.main.get().runtimeClasspath
+    jvmArgs(utf8JvmArgs)
+}
+
 dependencies {
     implementation(libs.picocli)
 
