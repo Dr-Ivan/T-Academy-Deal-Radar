@@ -61,6 +61,16 @@ tasks.register<JavaExec>("runMockFxServer") {
     jvmArgs(utf8JvmArgs)
 }
 
+// Поднимает HTTP-сервер с эндпоинтом для запуска проверки /check на http://localhost:8087,
+// останавливается по Ctrl+C.
+tasks.register<JavaExec>("runCheckServer") {
+    group = "application"
+    description = "Запускает локальный HTTP-сервис проверки предложений"
+    mainClass = "academy.dealradar.cli.CheckServerCommand"
+    classpath = sourceSets.main.get().runtimeClasspath
+    jvmArgs(utf8JvmArgs)
+}
+
 dependencies {
     implementation(libs.picocli)
 

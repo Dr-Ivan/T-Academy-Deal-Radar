@@ -3,6 +3,7 @@ package academy.dealradar.cli;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import academy.dealradar.mock.MockPartnerServer;
+import academy.dealradar.support.CliRunner;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -10,9 +11,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import picocli.CommandLine;
 
 class DealRadarCommandTest {
@@ -59,5 +62,60 @@ class DealRadarCommandTest {
                 executor.close();
             }
         }
+    }
+
+    @Test
+    @DisplayName("CLI проверяет все товары по порядку и продолжает после отказа по одному товару")
+    void checksAllProductsInConfigOrderWithPartialFailure(@TempDir Path tempDir) throws IOException {
+        var server = MockPartnerServer.start(0);
+        try {
+            var config = Files.writeString(tempDir.resolve("all-products.json"), """
+                    {
+                      "timeoutMs": 5000,
+                      "retryCount": 0,
+                      "currency": "RUB",
+                      "providers": [
+                        {"id": "provider-a", "url": "http://127.0.0.1:%d/provider-a/offers"}
+                      ],
+                      "products": [
+                        {"id": "coffee-machine", "targetPriceMinor": 3500000},
+                        {"id": "unknown-product", "targetPriceMinor": 100000},
+                        {"id": "headphones-x", "targetPriceMinor": 700000}
+                      ]
+                    }
+                    """.formatted(
+                            server.getAddress().getPort()));
+
+            var result = CliRunner.run("--config", config.toString(), "--all");
+
+            assertThat(result.exitCode()).as("%s", result).isZero();
+            assertThat(result.stdout().lines().toList())
+                    .containsSubsequence(
+                            "Проверка товара: coffee-machine",
+                            "Лучшее предложение: provider-a",
+                            "Проверка товара: unknown-product",
+                            "provider-a -> HTTP 404 (попыток: 1)",
+                            "Проверка товара: headphones-x",
+                            "Лучшее предложение: provider-a",
+                            "Статус запуска: PARTIAL");
+        } finally {
+            server.stop(0);
+            if (server.getExecutor() instanceof ExecutorService executor) {
+                executor.close();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    @DisplayName("CLI отклоняет неположительный период динамики цен")
+    void rejectsNonPositiveTrendDays(int days) {
+        var stderr = new StringWriter();
+        var exitCode = new CommandLine(new DealRadarCommand())
+                .setErr(new PrintWriter(stderr))
+                .execute("--config", "unused-config.json", "--all", "--trend-days", String.valueOf(days));
+
+        assertThat(exitCode).isEqualTo(2);
+        assertThat(stderr.toString()).contains("Параметр --trend-days должен быть положительным целым числом.");
     }
 }

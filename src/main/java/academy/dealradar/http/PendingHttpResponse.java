@@ -11,15 +11,23 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-public record PendingHttpResponse(CompletableFuture<HttpResponse<byte[]>> future, long startedAtNanos) {
+public record PendingHttpResponse<T>(CompletableFuture<HttpResponse<T>> future, long startedAtNanos) {
 
-    public static PendingHttpResponse send(HttpClient client, HttpRequest request) {
-        var startedAt = System.nanoTime();
-        var future = client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
-        return new PendingHttpResponse(future, startedAt);
+    private static final long MAX_BUFFERED_BODY_BYTES = 1_048_576L;
+
+    public static PendingHttpResponse<byte[]> send(HttpClient client, HttpRequest request) {
+        var bodyHandler =
+                HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_BUFFERED_BODY_BYTES);
+        return send(client, request, bodyHandler);
     }
 
-    public HttpResponse<byte[]> await(Duration timeout) throws IOException, InterruptedException {
+    public static <T> PendingHttpResponse<T> send(
+            HttpClient client, HttpRequest request, HttpResponse.BodyHandler<T> bodyHandler) {
+        var startedAt = System.nanoTime();
+        return new PendingHttpResponse<>(client.sendAsync(request, bodyHandler), startedAt);
+    }
+
+    public HttpResponse<T> await(Duration timeout) throws IOException, InterruptedException {
         try {
             var remainingNanos = TimeUnit.NANOSECONDS.convert(timeout) - (System.nanoTime() - startedAtNanos);
             if (remainingNanos <= 0) {
